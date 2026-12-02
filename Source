@@ -1766,4 +1766,72 @@ function KeyMenu:Destroy() cleanup(); gui:Destroy() end
 KeyMenu.Gui = gui
 return KeyMenu
 end
-return NeverRage
+local function LoadMainMenu()
+local Window = NeverRage:CreateWindow({
+Title = "Never", TitleAccent = "Rage", Tag = "v1.0", Footer = "NeverRage UI",
+ToggleKey = Enum.KeyCode.RightShift, Scale = 1.3, Loading = false,
+})
+local Controls = Window:AddTab({ Name = "Controls", Icon = "sword", Description = "Configure general, selection and slider options." })
+local Visuals  = Window:AddTab({ Name = "Visuals", Icon = "eye", Description = "Color wheels and visual preferences." })
+local Misc     = Window:AddTab({ Name = "Miscellaneous", Icon = "dots", Description = "Buttons, labels and notifications." })
+local gen = Controls:AddSection({ Name = "General", Side = "Left" })
+gen:AddToggle({ Name = "Enable", Flag = "c_enable", Default = true })
+gen:AddToggle({ Name = "Option one", Flag = "c_o1" })
+gen:AddToggle({ Name = "Option two", Flag = "c_o2", Default = true })
+gen:AddDropdown({ Name = "Mouse", Flag = "c_mouse", Options = { "Left", "Right", "Middle" }, Default = "Left" })
+gen:AddDropdown({ Name = "Target area", Flag = "c_area", Options = { "Head", "Torso", "Legs" }, Default = "Head" })
+local acc = Controls:AddSection({ Name = "Accuracy", Side = "Left" })
+acc:AddSlider({ Name = "Accuracy", Flag = "c_acc", Min = 0, Max = 100, Default = 70, Suffix = "%" })
+acc:AddSlider({ Name = "Minimum value", Flag = "c_min", Min = 0, Max = 100, Default = 45 })
+local ta = Controls:AddSection({ Name = "Target area", Side = "Right" })
+for _, n in ipairs({ "Head", "Neck", "Chest", "Stomach", "Arms", "Legs" }) do
+ta:AddToggle({ Name = n, Flag = "ta_" .. n, Default = (n == "Head" or n == "Chest") })
+end
+local sel = Controls:AddSection({ Name = "Selection", Side = "Right" })
+sel:AddDropdown({ Name = "Priority", Flag = "c_prio", Options = { "Default", "First", "Last" }, Default = "Default" })
+sel:AddToggle({ Name = "Closest target", Flag = "c_closest", Default = true })
+local cw = Visuals:AddSection({ Name = "Color wheels", Side = "Left" })
+cw:AddColorPicker({ Name = "Primary", Flag = "v_primary", Default = Color3.fromRGB(240, 62, 98) })
+cw:AddColorPicker({ Name = "Secondary", Flag = "v_secondary", Default = Color3.fromRGB(80, 160, 255) })
+local vo = Visuals:AddSection({ Name = "Options", Side = "Right" })
+vo:AddToggle({ Name = "Enable outlines", Flag = "v_outline", Default = true })
+vo:AddSlider({ Name = "Thickness", Flag = "v_thick", Min = 1, Max = 10, Default = 2, Suffix = " px" })
+local bt = Misc:AddSection({ Name = "Buttons", Side = "Left" })
+bt:AddButton({ Name = "Show notification", Callback = function() Window:Notify({ Title = "NeverRage", Text = "This is a test notification.", Duration = 3 }) end })
+bt:AddKeybind({ Name = "Action key", Flag = "m_key", Default = Enum.KeyCode.E, Callback = function() print("key pressed") end })
+local tx = Misc:AddSection({ Name = "Inputs", Side = "Right" })
+tx:AddTextBox({ Name = "Name", Flag = "m_name", Placeholder = "Type here..." })
+tx:AddDropdown({ Name = "Groups", Flag = "m_groups", Multi = true, Options = { "One", "Two", "Three" }, Default = { "One" } })
+Window:SelectTab(Controls)
+Window:Notify({ Title = "NeverRage", Text = "Loaded. Tap the NeverRage button (or press RightShift) to hide or show the menu.", Duration = 4 })
+end
+local function LoadUniLoader()
+NeverRage:CreateLoader({ Games = {
+{
+Name = "Deagle Arena",
+Description = "Teleports to the game and auto-loads the script",
+PlaceId = 84556640895285,
+Url = "https://flowauth.net/v1/loaders/75cdd7a85ba15d563d82d4111a0890ec.lua",
+},
+} })
+end
+local function ShowSelector()
+NeverRage:CreateSelector({
+Title = "Never", TitleAccent = "Rage", Subtitle = "Select an option",
+Options = {
+{ Name = "Universal Loader", Icon = "rbxassetid://94867007532965", Callback = LoadUniLoader },
+{ Name = "NeverRage Aim", Icon = "rbxassetid://84384756453741", Callback = LoadMainMenu },
+},
+})
+end
+local USE_KEY = true
+if USE_KEY then
+NeverRage:CreateKeyMenu({
+Key = "NeverRage",
+Discord = "discord.gg/yourserver",
+Message = "Join our Discord to get a key.",
+OnSuccess = ShowSelector,
+})
+else
+ShowSelector()
+end
