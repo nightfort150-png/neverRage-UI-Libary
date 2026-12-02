@@ -33,6 +33,13 @@
 	Every window automatically gets a Settings tab (always last): theme, accent color, menu scale, panel
 	transparency, menu key, unload and config save/load. You don't need to add one. (Window:SetScale, Window:SetPanelTransparency)
 
+	NeverRage:CreateKeyMenu({
+		Key = "MY-KEY",  (or Keys={"a","b"}, or KeyUrl="https://.../keys.txt", or Validate=function(input) return true/false end),
+		Discord = "discord.gg/yourserver",  Message = "Join our Discord to get a key.",
+		OnSuccess = function() ... end,  OnClose = function() end,  SaveKey = true,  Title/TitleAccent/Heading = optional text
+	})   -- "Join our Discord to get a key" menu. The key you set is checked here; accepted keys are remembered (NeverRage_Key_<id>.txt)
+	   -- NOTE: a key checked inside the script is visible to anyone who reads it. Use KeyUrl/Validate against a server for real protection.
+
 	Every element returns an object with :Set(v) / :Get().
 	NeverRage.Flags[flag]  -> current value      NeverRage.Objects[flag] -> element object
 	NeverRage:SetAccent(Color3)   NeverRage:ExportConfig()   NeverRage:ImportConfig(json)
@@ -1814,4 +1821,142 @@ function NeverRage:CreateLoader(cfg)
 	return Loader
 end
 
-return NeverRage
+-- ========================================================== key menu
+function NeverRage:CreateKeyMenu(cfg)
+	cfg = cfg or {}
+	local function trim(x) return (tostring(x or ""):gsub("^%s*(.-)%s*$", "%1")) end
+	local idName = (tostring(cfg.Id or cfg.Title or "default"):gsub("[^%w_]", ""))
+	local fileName = "NeverRage_Key_" .. idName .. ".txt"
+	local envKey = "NeverRage_Key_" .. idName
+
+	-- key checking: Validate(fn) > Key (string) / Keys (list) / KeyUrl (a link to a text file, one key per line)
+	local function check(input)
+		input = trim(input)
+		if input == "" then return false end
+		if cfg.Validate then
+			local ok, res = pcall(cfg.Validate, input)
+			return ok and res == true
+		end
+		if cfg.Key and input == trim(cfg.Key) then return true end
+		if cfg.Keys then
+			for _, k in ipairs(cfg.Keys) do if input == trim(k) then return true end end
+		end
+		if cfg.KeyUrl then
+			local ok, body = pcall(function() return game:HttpGet(cfg.KeyUrl) end)
+			if ok and type(body) == "string" then
+				for line in body:gmatch("[^\r\n]+") do if trim(line) == input then return true end end
+			end
+		end
+		return false
+	end
+
+	-- a previously accepted key skips the menu entirely
+	if cfg.SaveKey ~= false then
+		local saved
+		pcall(function() if isfile and readfile and isfile(fileName) then saved = readfile(fileName) end end)
+		if not saved then pcall(function() if getgenv then saved = getgenv()[envKey] end end) end
+		if saved and check(saved) then
+			if cfg.OnSuccess then task.spawn(cfg.OnSuccess) end
+			return { Valid = true, Destroy = function() end }
+		end
+	end
+
+	local KeyMenu = {}
+	local conns = {}
+	local W, H = 340, 262
+	local good, bad = Color3.fromRGB(90, 220, 130), Color3.fromRGB(255, 105, 115)
+	local link = cfg.Discord or "discord.gg/yourserver"
+
+	local gui = New("ScreenGui", { Name = "NeverRage_Key", ResetOnSpawn = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, IgnoreGuiInset = true, DisplayOrder = 150 })
+	Mount(gui)
+
+	local cam = workspace.CurrentCamera
+	local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+	local scale = math.min(cfg.Scale or 1.3, vp.X * 0.92 / W, vp.Y * 0.92 / H)
+
+	local dim = New("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 1, BorderSizePixel = 0, Active = true, Parent = gui })
+	Tween(dim, { BackgroundTransparency = 0.45 }, 0.3)
+
+	local card = New("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(W, H),
+		BackgroundColor3 = Theme.Window, BorderSizePixel = 0, ClipsDescendants = true, Parent = dim,
+	}, { Corner(8) })
+	local cstroke = Stroke(Theme.Border, 1.2); cstroke.Parent = card
+	local uiScale = New("UIScale", { Scale = scale * 0.92, Parent = card })
+	Tween(uiScale, { Scale = scale }, 0.22)
+
+	-- themed background + rainbow bar
+	New("ImageLabel", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Image = NeverRage.CurrentTheme.Bg, ScaleType = Enum.ScaleType.Crop, ImageTransparency = 0.05, ZIndex = 0, Parent = card })
+	New("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = Theme.Content, BackgroundTransparency = 0.2, BorderSizePixel = 0, Parent = card })
+	local bar = New("Frame", { Size = UDim2.new(1, 0, 0, 2), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, ZIndex = 10, Parent = card })
+	New("UIGradient", {
+		Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0.00, Color3.fromRGB(255, 70, 110)),
+			ColorSequenceKeypoint.new(0.22, Color3.fromRGB(255, 190, 50)),
+			ColorSequenceKeypoint.new(0.42, Color3.fromRGB(90, 235, 120)),
+			ColorSequenceKeypoint.new(0.62, Color3.fromRGB(60, 190, 255)),
+			ColorSequenceKeypoint.new(0.82, Color3.fromRGB(150, 90, 255)),
+			ColorSequenceKeypoint.new(1.00, Color3.fromRGB(255, 70, 200)),
+		}),
+		Parent = bar,
+	})
+
+	local function titleText()
+		return (cfg.Title or "Never") .. "<font color=\"" .. Hex(Theme.Accent) .. "\">" .. (cfg.TitleAccent or "Rage") .. "</font> Key System"
+	end
+	local titleBar = New("Frame", { Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1, Parent = card })
+	local titleLbl = Label({ Size = UDim2.new(1, -50, 1, 0), Position = UDim2.fromOffset(14, 1), RichText = true, Text = titleText(), Font = Theme.FontBold, TextSize = 12, Parent = titleBar })
+	local closeBtn = New("TextButton", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -4, 0, 2), Size = UDim2.fromOffset(32, 32), BackgroundTransparency = 1, Text = "", AutoButtonColor = false, Parent = titleBar })
+	local cg = Glyph("close", closeBtn, 9, Theme.SubText, 11.5, 11.5)
+	closeBtn.MouseEnter:Connect(function() cg.SetColor(Theme.Accent) end)
+	closeBtn.MouseLeave:Connect(function() cg.SetColor(Theme.SubText) end)
+
+	local function cleanup()
+		for _, c in ipairs(conns) do c:Disconnect() end
+		conns = {}
+	end
+	closeBtn.MouseButton1Click:Connect(function()
+		cleanup()
+		Tween(dim, { BackgroundTransparency = 1 }, 0.2)
+		Tween(uiScale, { Scale = scale * 0.9 }, 0.2)
+		task.delay(0.22, function()
+			gui:Destroy()
+			if cfg.OnClose then task.spawn(cfg.OnClose) end
+		end)
+	end)
+
+	-- dragging
+	do
+		local dragging, start, startPos
+		titleBar.InputBegan:Connect(function(i)
+			if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+				dragging, start, startPos = true, i.Position, card.Position
+			end
+		end)
+		conns[#conns + 1] = UIS.InputChanged:Connect(function(i)
+			if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+				local d = i.Position - start
+				card.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+			end
+		end)
+		conns[#conns + 1] = UIS.InputEnded:Connect(function(i)
+			if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragging = false end
+		end)
+	end
+
+	-- text
+	Label({ Size = UDim2.new(1, 0, 0, 22), Position = UDim2.fromOffset(0, 42), Text = cfg.Heading or "Key Required", Font = Theme.FontBold, TextSize = 17, TextXAlignment = Enum.TextXAlignment.Center, Parent = card })
+	Label({ Size = UDim2.new(1, -48, 0, 30), Position = UDim2.fromOffset(24, 66), Text = cfg.Message or "Join our Discord to get a key.", TextWrapped = true, TextSize = 10, TextColor3 = Theme.MidText, TextXAlignment = Enum.TextXAlignment.Center, TextYAlignment = Enum.TextYAlignment.Top, Parent = card })
+
+	-- key input
+	local field = New("Frame", { Position = UDim2.fromOffset(24, 104), Size = UDim2.new(1, -48, 0, 34), BackgroundColor3 = Theme.Element, BorderSizePixel = 0, Parent = card }, { Corner(7) })
+	local fstroke = Stroke(Theme.Border, 1.2); fstroke.Parent = field
+	local box = New("TextBox", {
+		Size = UDim2.new(1, -20, 1, 0), Position = UDim2.fromOffset(10, 0), BackgroundTransparency = 1, Text = "", PlaceholderText = "Enter your key...",
+		PlaceholderColor3 = Theme.Dim, Font = Theme.Font, TextSize = 12, TextColor3 = Theme.Text, TextXAlignment = Enum.TextXAlignment.Left, ClearTextOnFocus = false, Parent = field,
+	})
+	box.Focused:Connect(function() Tween(fstroke, { Color = Theme.Accent }, 0.15) end)
+
+	-- buttons
+	local verifyBtn = New("TextButton", { Position = UDim2.fromOffset(24, 146), Size = UDim2.new(1, -48, 0, 32), BackgroundColor3 = Theme.Accent, Text = "Verify Key", Font = Theme.FontBold, TextSize = 12, TextColor3 = Color3.new(1, 1, 1), AutoButtonColor = false, Parent = card }, { Corner(8) })
+	verifyBtn.MouseE
