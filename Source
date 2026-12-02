@@ -1,6 +1,3 @@
---[[
-	NeverRage UI Library  (Roblox / Luau)
-
 	local Window  = NeverRage:CreateWindow({Title="Never", TitleAccent="Rage", Tag="v1.0", Footer="", Accent=Color3, ToggleKey=Enum.KeyCode, Scale=1.3, MobileButton=true, ButtonText=nil, Logo="rbxassetid://...", Loading=true, LoadTime=1.4, TintLogo=true, OnClose=function() end})
 	Window:AddCategory("Name")                                  -- small grey heading in the sidebar
 	local Tab     = Window:AddTab({Name="", Icon="crosshair", Description=""})
