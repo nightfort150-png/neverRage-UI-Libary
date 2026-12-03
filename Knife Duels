@@ -1,0 +1,367 @@
+--[[ Knife Duels | AimBot + RandomHit + ESP + Allies  (NeverRage UI) ]]
+if not game:IsLoaded() then game.Loaded:Wait() end
+
+local NeverRage
+for _, url in ipairs({
+    "https://raw.githubusercontent.com/nightfort150-png/neverRage-UI-Libary/main/Source",
+    "https://github.com/nightfort150-png/neverRage-UI-Libary/raw/refs/heads/main/Source",
+}) do
+    local ok, src = pcall(game.HttpGet, game, url)
+    if ok and type(src) == "string" then
+        -- The hosted file ends with its own demo launcher (key menu + selector) and never returns the library table.
+        -- Load only the library part and return it. The file on GitHub is not changed.
+        local cut = src:find("local function LoadMainMenu%(%)")
+        if cut then
+            src = src:sub(1, cut - 1) .. "\nreturn NeverRage\n"
+        end
+        local fn, err = loadstring(src)
+        if not fn and not src:match("^%s*%-%-") then
+            fn = loadstring("--[[\n" .. src)
+        end
+        if fn then
+            local ok2, lib = pcall(fn)
+            if ok2 and type(lib) == "table" then
+                NeverRage = lib
+                break
+            end
+            warn("[Loader] library ran but returned: " .. tostring(ok2 and typeof(lib) or lib))
+        else
+            warn("[Loader] compile failed for " .. url .. ": " .. tostring(err) .. " | starts with: " .. src:sub(1, 60))
+        end
+    else
+        warn("[Loader] HttpGet failed for " .. url .. ": " .. tostring(src))
+    end
+end
+if not NeverRage then return end
+
+-- safe Drawing wrapper: executors without the Drawing library get a harmless dummy instead of crashing the menu
+local function NewDrawing(kind)
+    local ok, obj = pcall(function() return Drawing.new(kind) end)
+    if ok and obj then return obj end
+    return setmetatable({ Remove = function() end }, { __newindex = function() end })
+end
+
+local function Main()
+	local Players = game:GetService("Players")
+	local run = game:GetService("RunService")
+	local plr = Players.LocalPlayer
+	local cam = workspace.CurrentCamera
+
+	-- ========================================================== state
+	local aimEnabled, espEnabled, randomHit = false, false, false
+	local wallCheck = true
+	local smoothness = 0.15
+	local fovSize = 120
+	local targetPart = "Head" -- used when Random Hit is off
+	local manualAllies = {}   -- set: [name] = true
+	local lastRandomPart = "Head"
+	local lastTarget = nil
+	local alive = true
+	local conns = {}
+
+	local function connect(sig, fn)
+	    local c = sig:Connect(fn)
+	    conns[#conns + 1] = c
+	    return c
+	end
+
+	local fovCircle = NewDrawing("Circle")
+	fovCircle.Thickness = 1.5
+	fovCircle.Color = Color3.fromRGB(255, 60, 60)
+	fovCircle.Filled = false
+	fovCircle.Visible = false
+
+	-- ========================================================== logic
+	local function getPart(c, partName)
+	    if partName == "Head" then
+	        return c:FindFirstChild("Head") or c:FindFirstChild("HumanoidRootPart")
+	    elseif partName == "Torso" then
+	        return c:FindFirstChild("UpperTorso") or c:FindFirstChild("Torso") or c:FindFirstChild("HumanoidRootPart")
+	    else
+	        return c:FindFirstChild("LowerTorso") or c:FindFirstChild("LeftUpperLeg") or c:FindFirstChild("RightUpperLeg") or c:FindFirstChild("HumanoidRootPart")
+	    end
+	end
+
+	local function isAlly(p)
+	    return manualAllies[p.Name] == true
+	end
+
+	local function hasWall(t, aimP)
+	    local mc = plr.Character; if not mc then return true end
+	    local mh = mc:FindFirstChild("HumanoidRootPart"); if not mh then return true end
+	    local tc = t.Character; if not tc then return true end
+	    local tp = getPart(tc, aimP); if not tp then return true end
+	    local rp = RaycastParams.new()
+	    rp.FilterType = Enum.RaycastFilterType.Exclude
+	    rp.FilterDescendantsInstances = { mc, tc }
+	    return workspace:Raycast(mh.Position, tp.Position - mh.Position, rp) ~= nil
+	end
+
+	local function getClosestInFOV()
+	    local center = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2)
+	    local closest, minDist = nil, fovSize
+
+	    for _, p in ipairs(Players:GetPlayers()) do
+	        if p ~= plr and p.Character and not isAlly(p) then
+	            local hum = p.Character:FindFirstChildOfClass("Humanoid")
+	            local root = p.Character:FindFirstChild("HumanoidRootPart")
+
+	            if hum and root then
+	                local part = getPart(p.Character, targetPart)
+	                if part and not part.Anchored then
+	                    local state = hum:GetState()
+	                    local validState = state == Enum.HumanoidStateType.Running
+	                        or state == Enum.HumanoidStateType.Jumping
+	                        or state == Enum.HumanoidStateType.Freefall
+
+	                    if validState then
+	                        local screenPos, onScreen = cam:WorldToViewportPoint(part.Position)
+	                        if onScreen then
+	                            local dist = (Vector2.new(screenPos.X, screenPos.Y) - center).Magnitude
+	                            if dist < minDist and (not wallCheck or not hasWall(p, targetPart)) then
+	                                minDist = dist
+	                                closest = p
+	                            end
+	                        end
+	                    end
+	                end
+	            end
+	        end
+	    end
+
+	    return closest
+	end
+
+	-- ========================================================== ESP (highlights)
+	local espHighlights = {}
+
+	local function clearESP()
+	    for p, hl in pairs(espHighlights) do
+	        if hl then pcall(function() hl:Destroy() end) end
+	        espHighlights[p] = nil
+	    end
+	end
+
+	local function updateESP()
+	    for _, p in ipairs(Players:GetPlayers()) do
+	        if p ~= plr and p.Character and espEnabled then
+	            local ally = isAlly(p)
+	            if not espHighlights[p] or espHighlights[p].Parent ~= p.Character then
+	                if espHighlights[p] then pcall(function() espHighlights[p]:Destroy() end) end
+	                local hl = Instance.new("Highlight")
+	                hl.FillColor = ally and Color3.fromRGB(60, 255, 90) or Color3.fromRGB(255, 60, 60)
+	                hl.OutlineColor = Color3.new(1, 1, 1)
+	                hl.FillTransparency = 0.5
+	                hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+	                hl.Parent = p.Character
+	                espHighlights[p] = hl
+	            end
+	        else
+	            if espHighlights[p] then
+	                pcall(function() espHighlights[p]:Destroy() end)
+	                espHighlights[p] = nil
+	            end
+	        end
+	    end
+	end
+
+	task.spawn(function()
+	    while alive do
+	        task.wait(1)
+	        if espEnabled then updateESP() end
+	    end
+	end)
+
+	-- ========================================================== render loop
+	connect(run.RenderStepped, function()
+	    cam = workspace.CurrentCamera
+
+	    if aimEnabled then
+	        fovCircle.Position = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2)
+	        fovCircle.Radius = fovSize
+	        fovCircle.Visible = true
+
+	        local target = getClosestInFOV()
+	        if target and target.Character then
+	            if randomHit then
+	                -- pick a new random body part whenever the target changes
+	                if target ~= lastTarget then
+	                    local parts = { "Head", "Torso", "Legs" }
+	                    lastRandomPart = parts[math.random(1, #parts)]
+	                    lastTarget = target
+	                end
+	                local tp = getPart(target.Character, lastRandomPart)
+	                if tp then
+	                    cam.CFrame = cam.CFrame:Lerp(CFrame.new(cam.CFrame.Position, tp.Position), smoothness)
+	                end
+	            else
+	                local tp = getPart(target.Character, targetPart)
+	                if tp then
+	                    cam.CFrame = cam.CFrame:Lerp(CFrame.new(cam.CFrame.Position, tp.Position), smoothness)
+	                end
+	                lastTarget = target
+	            end
+	        else
+	            lastTarget = nil
+	        end
+	    else
+	        fovCircle.Visible = false
+	    end
+	end)
+
+	-- ========================================================== cleanup
+	local function Unload()
+	    alive = false
+	    aimEnabled, espEnabled = false, false
+
+	    for _, c in ipairs(conns) do c:Disconnect() end
+	    table.clear(conns)
+
+	    clearESP()
+	    pcall(function() fovCircle:Remove() end)
+	end
+
+	-- ========================================================== UI
+	local Window = NeverRage:CreateWindow({
+	    Title = "Knife",
+	    TitleAccent = " Duels",
+	    Tag = "v1.0",
+	    Footer = "AimBot + ESP",
+	    ToggleKey = Enum.KeyCode.RightShift,
+	    OnClose = Unload,
+	})
+
+	Window:AddCategory("Combat")
+
+	local AimTab = Window:AddTab({ Name = "Aimbot", Icon = "crosshair", Description = "Camera aim assist" })
+
+	local AimMain = AimTab:AddSection({ Name = "Aimbot", Side = "Left" })
+
+	AimMain:AddToggle({
+	    Name = "AimBot",
+	    Flag = "AimBot",
+	    Default = false,
+	    Callback = function(v) aimEnabled = v end,
+	})
+
+	AimMain:AddToggle({
+	    Name = "Random Hit",
+	    Flag = "RandomHit",
+	    Default = false,
+	    Callback = function(v) randomHit = v; lastTarget = nil end,
+	})
+
+	AimMain:AddToggle({
+	    Name = "Wall Check",
+	    Flag = "WallCheck",
+	    Default = true,
+	    Callback = function(v) wallCheck = v end,
+	})
+
+	AimMain:AddDropdown({
+	    Name = "Target Part",
+	    Flag = "TargetPart",
+	    Options = { "Head", "Torso", "Legs" },
+	    Default = "Head",
+	    Callback = function(v) targetPart = v end,
+	})
+
+	local AimTune = AimTab:AddSection({ Name = "Tuning", Side = "Right" })
+
+	AimTune:AddSlider({
+	    Name = "FOV",
+	    Flag = "FOV",
+	    Min = 50,
+	    Max = 300,
+	    Default = 120,
+	    Increment = 1,
+	    Callback = function(v) fovSize = v end,
+	})
+
+	AimTune:AddSlider({
+	    Name = "Smoothness",
+	    Flag = "Smoothness",
+	    Min = 0,
+	    Max = 1,
+	    Default = 0.15,
+	    Increment = 0.01,
+	    Callback = function(v) smoothness = v end,
+	})
+
+	Window:AddCategory("Visuals")
+
+	local EspTab = Window:AddTab({ Name = "ESP", Icon = "eye", Description = "Player highlights" })
+
+	local EspMain = EspTab:AddSection({ Name = "ESP", Side = "Left" })
+
+	EspMain:AddToggle({
+	    Name = "ESP",
+	    Flag = "ESP",
+	    Default = false,
+	    Callback = function(v)
+	        espEnabled = v
+	        if v then updateESP() else clearESP() end
+	    end,
+	})
+
+	EspMain:AddLabel("Enemies are red, allies are green.")
+
+	Window:AddCategory("Players")
+
+	local AllyTab = Window:AddTab({ Name = "Allies", Icon = "user", Description = "Players the aimbot ignores" })
+
+	local AllySection = AllyTab:AddSection({ Name = "Allies", Side = "Left" })
+
+	local function playerNames()
+	    local names = {}
+	    for _, p in ipairs(Players:GetPlayers()) do
+	        if p ~= plr then table.insert(names, p.Name) end
+	    end
+	    return names
+	end
+
+	local AllyDropdown = AllySection:AddDropdown({
+	    Name = "Allies",
+	    Flag = "Allies",
+	    Options = playerNames(),
+	    Multi = true,
+	    Default = {},
+	    Callback = function(v)
+	        manualAllies = {}
+	        for name, on in pairs(v) do
+	            if on then manualAllies[name] = true end
+	        end
+	        if espEnabled then clearESP(); updateESP() end
+	    end,
+	})
+
+	local function refreshAllies()
+	    task.wait(0.3)
+	    if alive then AllyDropdown:Refresh(playerNames()) end
+	end
+
+	connect(Players.PlayerAdded, refreshAllies)
+	connect(Players.PlayerRemoving, refreshAllies)
+
+	Window:SelectTab(AimTab)
+	Window:Notify({ Title = "Knife Duels", Text = "Loaded. Press RightShift to toggle the menu." })
+end
+
+
+local function SafeMain()
+    local ok, err = xpcall(Main, debug.traceback)
+    if not ok then
+        warn("[Script] menu failed to build: " .. tostring(err))
+    end
+end
+
+-- ========================================================== key system (built into NeverRage)
+NeverRage:CreateKeyMenu({
+	Title = "Knife",
+	TitleAccent = " Duels",
+	Key = "Ffglol",
+	Discord = "discord.gg/YBESeXA8Sp",
+	Message = "Join our Discord to get a key.",
+	SaveKey = false,
+	OnSuccess = SafeMain,
+})
