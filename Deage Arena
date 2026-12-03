@@ -1,0 +1,928 @@
+local _ENV = (getgenv or getrenv or getfenv)()
+
+-- ========================================================== UI library
+local NeverRage
+for _, url in ipairs({
+    "https://raw.githubusercontent.com/nightfort150-png/neverRage-UI-Libary/main/Source",
+    "https://github.com/nightfort150-png/neverRage-UI-Libary/raw/refs/heads/main/Source",
+}) do
+    local ok, src = pcall(game.HttpGet, game, url)
+    if ok and type(src) == "string" then
+        -- The hosted file ends with its own demo launcher (key menu + selector) and never returns the library table.
+        -- Load only the library part and return it. The file on GitHub is not changed.
+        local cut = src:find("local function LoadMainMenu%(%)")
+        if cut then
+            src = src:sub(1, cut - 1) .. "\nreturn NeverRage\n"
+        end
+        local fn, err = loadstring(src)
+        if not fn and not src:match("^%s*%-%-") then
+            fn = loadstring("--[[\n" .. src)
+        end
+        if fn then
+            local ok2, lib = pcall(fn)
+            if ok2 and type(lib) == "table" then
+                NeverRage = lib
+                break
+            end
+            warn("[Loader] library ran but returned: " .. tostring(ok2 and typeof(lib) or lib))
+        else
+            warn("[Loader] compile failed for " .. url .. ": " .. tostring(err) .. " | starts with: " .. src:sub(1, 60))
+        end
+    else
+        warn("[Loader] HttpGet failed for " .. url .. ": " .. tostring(src))
+    end
+end
+if not NeverRage then return end
+
+-- safe Drawing wrapper: executors without the Drawing library get a harmless dummy instead of crashing the menu
+local function NewDrawing(kind)
+    local ok, obj = pcall(function() return Drawing.new(kind) end)
+    if ok and obj then return obj end
+    return setmetatable({ Remove = function() end }, { __newindex = function() end })
+end
+
+local function Main()
+	local Players = game:GetService("Players")
+	local ReplicatedStorage = game:GetService("ReplicatedStorage")
+	local RunService = game:GetService("RunService")
+	local LocalPlayer = Players.LocalPlayer
+
+	-- clean up a previous run
+	local PreviousESP = _ENV.NextESP
+	if PreviousESP and PreviousESP.Clear then
+	    PreviousESP:Clear()
+	end
+
+	-- ========================================================== settings (replaces the old package Settings + SetDefault)
+	local Settings = {
+	    -- aimbot
+	    SilentAim = false,
+	    TargetMode = "Nearest",
+	    TargetPart = "HumanoidRootPart",
+	    Distance = 300,
+	    FOV = 100,
+	    CheckWall = true,
+	    CheckTeam = false,
+	    TargetBots = true,
+
+	    -- esp
+	    ESP = false,
+	    ESPBox = true,
+	    ESPName = true,
+	    ESPTracer = true,
+	    ESPBoxOutline = true,
+	    ESPShowDistance = true,
+	    ESPFOVCircle = false,
+	    ESPCheckTeam = false,
+	    ESPColor = "Red",
+	    ESPDistance = 300,
+	    ESPFOV = 100,
+	    ESPOpacity = 1,
+	    ESPNameSize = 13,
+	    ESPTargetBots = true,
+	}
+
+	local Connections = {}
+
+	local function Connect(Signal, Callback)
+	    local Connection = Signal:Connect(Callback)
+	    table.insert(Connections, Connection)
+
+	    return Connection
+	end
+
+	-- ========================================================== Aimbot
+	local Aimbot = {}
+
+	do
+	    -- no infinite yield: if this game doesn't have the Deagle modules the menu still opens, Silent Aim just reports it is unavailable
+	    local DeagleShared
+	    pcall(function()
+	        local Modules = ReplicatedStorage:WaitForChild("Modules", 5)
+	        local Shared = Modules and Modules:WaitForChild("Shared", 5)
+	        local Module = Shared and Shared:WaitForChild("DeagleShared", 5)
+	        DeagleShared = Module and require(Module)
+	    end)
+	    Aimbot.Available = DeagleShared ~= nil
+
+	    local CachedTarget = nil
+
+	    if DeagleShared and not _ENV.NextOriginalRaycast then
+	        _ENV.NextOriginalRaycast = DeagleShared.Raycast
+	    end
+
+	    function Aimbot:IsAlive(Character)
+	        if not Character or not Character.Parent then
+	            return false
+	        end
+
+	        if Character:GetAttribute("Alive") == false then
+	            return false
+	        end
+
+	        local Humanoid = Character:FindFirstChildOfClass("Humanoid")
+
+	        if not Humanoid or Humanoid.Health <= 0 then
+	            return false
+	        end
+
+	        return true
+	    end
+
+	    function Aimbot:IsEnemy(Player)
+	        if not Settings.CheckTeam then
+	            return true
+	        end
+
+	        local LocalTeam = LocalPlayer.Team
+
+	        if not LocalTeam or Player.Neutral or LocalPlayer.Neutral then
+	            return true
+	        end
+
+	        return Player.Team ~= LocalTeam
+	    end
+
+	    function Aimbot:IsValidTarget(Target)
+	        local Character = Target.Character
+	        local IsBot = Character and Character:GetAttribute("IsBot") == true
+
+	        if not IsBot and Target == LocalPlayer then
+	            return false
+	        end
+
+	        if not Character or not Character.Parent then
+	            return false
+	        end
+
+	        if not IsBot and not self:IsEnemy(Target) then
+	            return false
+	        end
+
+	        return self:IsAlive(Character)
+	    end
+
+	    function Aimbot:GetTargets()
+	        local Targets = {}
+
+	        for Index, Player in Players:GetPlayers() do
+	            table.insert(Targets, Player)
+	        end
+
+	        if Settings.TargetBots then
+	            for Index, Model in workspace:GetChildren() do
+	                if not Model:IsA("Model") then
+	                    continue
+	                end
+
+	                if Model:GetAttribute("IsBot") ~= true then
+	                    continue
+	                end
+
+	                if Model == LocalPlayer.Character then
+	                    continue
+	                end
+
+	                local Bot = {}
+	                Bot.Name = Model.Name
+	                Bot.Character = Model
+
+	                table.insert(Targets, Bot)
+	            end
+	        end
+
+	        return Targets
+	    end
+
+	    function Aimbot:GetTargetPosition(Character)
+	        local HumanoidRootPart = Character:FindFirstChild("HumanoidRootPart")
+
+	        if not HumanoidRootPart then
+	            return nil
+	        end
+
+	        local PartName = Settings.TargetPart or "HumanoidRootPart"
+	        local Part = Character:FindFirstChild(PartName) or HumanoidRootPart
+
+	        return Part.Position
+	    end
+
+	    function Aimbot:IsVisible(From, Position, Target)
+	        if not Settings.CheckWall then
+	            return true
+	        end
+
+	        local Character = LocalPlayer.Character
+	        local TargetCharacter = Target and Target.Character
+
+	        if not Character or not TargetCharacter then
+	            return false
+	        end
+
+	        local Params = RaycastParams.new()
+	        Params.FilterType = Enum.RaycastFilterType.Exclude
+	        Params.FilterDescendantsInstances = { Character, TargetCharacter }
+
+	        local Direction = Position - From
+	        local Result = workspace:Raycast(From, Direction, Params)
+
+	        if not Result then
+	            return true
+	        end
+
+	        return Result.Instance:IsDescendantOf(TargetCharacter)
+	    end
+
+	    function Aimbot:IsWithinFOV(Position)
+	        local ActiveCamera = workspace.CurrentCamera
+
+	        if not ActiveCamera then
+	            return false
+	        end
+
+	        local Point, OnScreen = ActiveCamera:WorldToViewportPoint(Position)
+
+	        if not OnScreen then
+	            return false
+	        end
+
+	        local Center = ActiveCamera.ViewportSize / 2
+	        local CrosshairDistance = (Vector2.new(Point.X, Point.Y) - Center).Magnitude
+
+	        return CrosshairDistance <= (Settings.FOV or 100)
+	    end
+
+	    function Aimbot:FindTarget(From)
+	        local MaxDistance = Settings.Distance or 300
+	        local TargetMode = Settings.TargetMode or "Nearest"
+	        local BestTarget = nil
+	        local BestPosition = nil
+	        local BestDistance = math.huge
+
+	        if CachedTarget and self:IsValidTarget(CachedTarget) then
+	            local CachedPosition = self:GetTargetPosition(CachedTarget.Character)
+
+	            if CachedPosition then
+	                local CachedDistance = (CachedPosition - From).Magnitude
+
+	                if CachedDistance <= MaxDistance and self:IsVisible(From, CachedPosition, CachedTarget) then
+	                    BestTarget = CachedTarget
+	                    BestPosition = CachedPosition
+	                    BestDistance = CachedDistance
+	                end
+	            end
+	        end
+
+	        for Index, Target in self:GetTargets() do
+	            if not self:IsValidTarget(Target) then
+	                continue
+	            end
+
+	            local Position = self:GetTargetPosition(Target.Character)
+
+	            if not Position then
+	                continue
+	            end
+
+	            local Distance = (Position - From).Magnitude
+
+	            if Distance > MaxDistance then
+	                continue
+	            end
+
+	            if TargetMode == "FOV" and not self:IsWithinFOV(Position) then
+	                continue
+	            end
+
+	            if not self:IsVisible(From, Position, Target) then
+	                continue
+	            end
+
+	            if Distance >= BestDistance then
+	                continue
+	            end
+
+	            BestTarget = Target
+	            BestPosition = Position
+	            BestDistance = Distance
+	        end
+
+	        if BestTarget then
+	            CachedTarget = BestTarget
+	        end
+
+	        return BestTarget, BestPosition
+	    end
+
+	    function Aimbot:Enable()
+	        if self.Hooked or not DeagleShared then
+	            return
+	        end
+
+	        self.Hooked = true
+
+	        DeagleShared.Raycast = function(Origin, From, To)
+	            local Success, Target, TargetPosition = pcall(Aimbot.FindTarget, Aimbot, From)
+
+	            if Success and Target and TargetPosition then
+	                return self.OriginalRaycast(Origin, From, TargetPosition)
+	            end
+
+	            return self.OriginalRaycast(Origin, From, To)
+	        end
+	    end
+
+	    function Aimbot:Disable()
+	        if not self.Hooked or not DeagleShared then
+	            return
+	        end
+
+	        self.Hooked = false
+
+	        DeagleShared.Raycast = self.OriginalRaycast
+	    end
+
+	    Aimbot.OriginalRaycast = _ENV.NextOriginalRaycast
+	end
+
+	-- ========================================================== ESP
+	local ESP = {}
+
+	do
+	    local Cached = {}
+	    local ColorMap = {
+	        Red = Color3.fromRGB(255, 60, 60),
+	        Orange = Color3.fromRGB(255, 150, 40),
+	        Yellow = Color3.fromRGB(255, 220, 60),
+	        Green = Color3.fromRGB(80, 255, 100),
+	        Cyan = Color3.fromRGB(60, 220, 255),
+	        Blue = Color3.fromRGB(90, 130, 255),
+	        Purple = Color3.fromRGB(190, 90, 255),
+	        Pink = Color3.fromRGB(255, 120, 200),
+	    }
+
+	    local Circle = NewDrawing("Circle")
+	    Circle.Thickness = 1
+	    Circle.Filled = false
+	    Circle.Visible = false
+
+	    function ESP:IsAlive(Character)
+	        if not Character or not Character.Parent then
+	            return false
+	        end
+
+	        if Character:GetAttribute("Alive") == false then
+	            return false
+	        end
+
+	        local Humanoid = Character:FindFirstChildOfClass("Humanoid")
+
+	        if not Humanoid or Humanoid.Health <= 0 then
+	            return false
+	        end
+
+	        return true
+	    end
+
+	    function ESP:IsEnemy(Player)
+	        if not Settings.ESPCheckTeam then
+	            return true
+	        end
+
+	        local LocalTeam = LocalPlayer.Team
+
+	        if not LocalTeam or Player.Neutral or LocalPlayer.Neutral then
+	            return true
+	        end
+
+	        return Player.Team ~= LocalTeam
+	    end
+
+	    function ESP:IsValidTarget(Target)
+	        local Character = Target.Character
+	        local IsBot = Character and Character:GetAttribute("IsBot") == true
+
+	        if not IsBot and Target == LocalPlayer then
+	            return false
+	        end
+
+	        if not Character or not Character.Parent then
+	            return false
+	        end
+
+	        if not IsBot and not self:IsEnemy(Target) then
+	            return false
+	        end
+
+	        return self:IsAlive(Character)
+	    end
+
+	    function ESP:GetTargets()
+	        local Targets = {}
+
+	        for Index, Player in Players:GetPlayers() do
+	            table.insert(Targets, Player)
+	        end
+
+	        if Settings.ESPTargetBots then
+	            for Index, Model in workspace:GetChildren() do
+	                if not Model:IsA("Model") then
+	                    continue
+	                end
+
+	                if Model:GetAttribute("IsBot") ~= true then
+	                    continue
+	                end
+
+	                if Model == LocalPlayer.Character then
+	                    continue
+	                end
+
+	                local Bot = {}
+	                Bot.Name = Model.Name
+	                Bot.Character = Model
+
+	                table.insert(Targets, Bot)
+	            end
+	        end
+
+	        return Targets
+	    end
+
+	    function ESP:GetColor()
+	        local Name = Settings.ESPColor or "Red"
+
+	        return ColorMap[ Name ] or ColorMap.Red
+	    end
+
+	    function ESP:CreateSquare()
+	        local Box = NewDrawing("Square")
+	        Box.Thickness = 1
+	        Box.Visible = false
+
+	        return Box
+	    end
+
+	    function ESP:CreateText()
+	        local Name = NewDrawing("Text")
+	        Name.Center = true
+	        Name.Outline = true
+	        Name.OutlineColor = Color3.new(0, 0, 0)
+	        Name.Visible = false
+
+	        return Name
+	    end
+
+	    function ESP:CreateLine()
+	        local Tracer = NewDrawing("Line")
+	        Tracer.Thickness = 1
+	        Tracer.Visible = false
+
+	        return Tracer
+	    end
+
+	    function ESP:CreateData(Target)
+	        return {
+	            Box = ESP:CreateSquare(),
+	            Outline = ESP:CreateSquare(),
+	            Name = ESP:CreateText(),
+	            Tracer = ESP:CreateLine(),
+	        }
+	    end
+
+	    function ESP:HideData(Data)
+	        Data.Box.Visible = false
+	        Data.Outline.Visible = false
+	        Data.Name.Visible = false
+	        Data.Tracer.Visible = false
+	    end
+
+	    function ESP:Hide()
+	        for Index, Data in Cached do
+	            ESP:HideData(Data)
+	        end
+
+	        Circle.Visible = false
+	    end
+
+	    ESP.RemovePlayer = function(Player)
+	        local Data = Cached[ Player ]
+
+	        if not Data then
+	            return
+	        end
+
+	        Data.Box:Remove()
+	        Data.Outline:Remove()
+	        Data.Name:Remove()
+	        Data.Tracer:Remove()
+
+	        Cached[ Player ] = nil
+	    end
+
+	    function ESP:UpdateBox(Box, Outline, HeadPoint, RootPoint, Opacity)
+	        local Height = RootPoint.Y - HeadPoint.Y
+
+	        if Height <= 0 then
+	            Box.Visible = false
+	            Outline.Visible = false
+
+	            return
+	        end
+
+	        local Width = math.max(Height * 0.6, 4)
+
+	        if Settings.ESPBoxOutline then
+	            Outline.Filled = true
+	            Outline.Position = Vector2.new(RootPoint.X - Width / 2, HeadPoint.Y) - Vector2.new(1, 1)
+	            Outline.Size = Vector2.new(Width, Height) + Vector2.new(2, 2)
+	            Outline.Color = Color3.new(0, 0, 0)
+	            Outline.Transparency = Opacity
+	            Outline.Visible = true
+	        else
+	            Outline.Visible = false
+	        end
+
+	        Box.Position = Vector2.new(RootPoint.X - Width / 2, HeadPoint.Y)
+	        Box.Size = Vector2.new(Width, Height)
+	        Box.Color = self:GetColor()
+	        Box.Transparency = Opacity
+	        Box.Visible = true
+	    end
+
+	    function ESP:UpdateName(Name, Target, HeadPoint, Distance, Opacity)
+	        local Text = Target.Name
+
+	        if Settings.ESPShowDistance then
+	            Text ..= string.format(" [%dm]", math.round(Distance))
+	        end
+
+	        Name.Position = Vector2.new(HeadPoint.X, HeadPoint.Y - 16)
+	        Name.Text = Text
+	        Name.Color = self:GetColor()
+	        Name.Size = Settings.ESPNameSize or 13
+	        Name.Transparency = Opacity
+	        Name.Visible = true
+	    end
+
+	    function ESP:UpdateTracer(Tracer, RootPoint, Opacity)
+	        local Camera = workspace.CurrentCamera
+
+	        if not Camera then
+	            return
+	        end
+
+	        local ViewportSize = Camera.ViewportSize
+
+	        Tracer.From = Vector2.new(ViewportSize.X / 2, ViewportSize.Y)
+	        Tracer.To = Vector2.new(RootPoint.X, RootPoint.Y)
+	        Tracer.Color = self:GetColor()
+	        Tracer.Transparency = Opacity
+	        Tracer.Visible = true
+	    end
+
+	    function ESP:UpdateCircle(Opacity)
+	        local Camera = workspace.CurrentCamera
+
+	        if not Camera then
+	            return
+	        end
+
+	        Circle.Position = Camera.ViewportSize / 2
+	        Circle.Radius = Settings.ESPFOV or 100
+	        Circle.Color = self:GetColor()
+	        Circle.Transparency = Opacity
+	        Circle.Visible = true
+	    end
+
+	    function ESP:UpdatePlayer(Target, Camera, Opacity)
+	        local Character = Target.Character
+	        local IsBot = Character and Character:GetAttribute("IsBot") == true
+	        local Key = IsBot and Character or Target
+	        local Data = Cached[ Key ]
+
+	        if not Data then
+	            Data = ESP:CreateData(Target)
+	            Cached[ Key ] = Data
+	        end
+
+	        if not self:IsValidTarget(Target) then
+	            self:HideData(Data)
+
+	            return
+	        end
+
+	        local Character = Target.Character
+	        local HumanoidRootPart = Character:FindFirstChild("HumanoidRootPart")
+
+	        if not HumanoidRootPart then
+	            self:HideData(Data)
+
+	            return
+	        end
+
+	        local RootPosition = HumanoidRootPart.Position
+	        local Distance = (RootPosition - Camera.CFrame.Position).Magnitude
+	        local MaxDistance = Settings.ESPDistance or 300
+
+	        if Distance > MaxDistance then
+	            self:HideData(Data)
+
+	            return
+	        end
+
+	        local Head = Character:FindFirstChild("Head") or HumanoidRootPart
+	        local HeadPosition = Head.Position
+	        local RootPoint, RootOnScreen = Camera:WorldToViewportPoint(RootPosition)
+	        local HeadPoint, HeadOnScreen = Camera:WorldToViewportPoint(HeadPosition)
+
+	        if not RootOnScreen or not HeadOnScreen then
+	            self:HideData(Data)
+
+	            return
+	        end
+
+	        if Settings.ESPBox then
+	            self:UpdateBox(Data.Box, Data.Outline, HeadPoint, RootPoint, Opacity)
+	        else
+	            Data.Box.Visible = false
+	            Data.Outline.Visible = false
+	        end
+
+	        if Settings.ESPName then
+	            self:UpdateName(Data.Name, Target, HeadPoint, Distance, Opacity)
+	        else
+	            Data.Name.Visible = false
+	        end
+
+	        if Settings.ESPTracer then
+	            self:UpdateTracer(Data.Tracer, RootPoint, Opacity)
+	        else
+	            Data.Tracer.Visible = false
+	        end
+	    end
+
+	    function ESP:Update()
+	        local Enabled = Settings.ESP
+
+	        if not Enabled then
+	            self:Hide()
+
+	            return
+	        end
+
+	        local Camera = workspace.CurrentCamera
+	        local Opacity = Settings.ESPOpacity or 1
+
+	        if Settings.ESPFOVCircle then
+	            self:UpdateCircle(Opacity)
+	        else
+	            Circle.Visible = false
+	        end
+
+	        if not Camera then
+	            return
+	        end
+
+	        for Index, Target in self:GetTargets() do
+	            self:UpdatePlayer(Target, Camera, Opacity)
+	        end
+	    end
+
+	    function ESP:Clear()
+	        for Index, Data in Cached do
+	            Data.Box:Remove()
+	            Data.Outline:Remove()
+	            Data.Name:Remove()
+	            Data.Tracer:Remove()
+	        end
+
+	        table.clear(Cached)
+
+	        Circle:Remove()
+	    end
+
+	    _ENV.NextESP = ESP
+	end
+
+	-- ========================================================== runtime hooks
+	Connect(RunService.RenderStepped, function()
+	    ESP:Update()
+	end)
+
+	Connect(Players.PlayerRemoving, ESP.RemovePlayer)
+
+	local function Unload()
+	    Aimbot:Disable()
+
+	    for Index, Connection in Connections do
+	        Connection:Disconnect()
+	    end
+
+	    table.clear(Connections)
+
+	    ESP:Clear()
+	end
+
+	-- ========================================================== UI
+	local Window = NeverRage:CreateWindow({
+	    Title = "Aimbot",
+	    TitleAccent = " + ESP",
+	    Tag = "v1.0",
+	    Footer = "Made by vita8it",
+	    ToggleKey = Enum.KeyCode.RightShift,
+	    OnClose = Unload,
+	})
+
+	-- every control writes its value into Settings (the original code reads Settings.<Flag> at runtime)
+	local function Bind(Flag, Extra)
+	    return function(Value)
+	        Settings[ Flag ] = Value
+
+	        if Extra then
+	            Extra(Value)
+	        end
+	    end
+	end
+
+	local ColorNames = { "Red", "Orange", "Yellow", "Green", "Cyan", "Blue", "Purple", "Pink" }
+
+	Window:AddCategory("Combat")
+
+	-- ---------------------------------------------- Aimbot tab
+	local AimbotTab = Window:AddTab({
+	    Name = "Aimbot",
+	    Icon = "crosshair",
+	    Description = "Automatic aiming",
+	})
+
+	local AimbotMain = AimbotTab:AddSection({ Name = "Aimbot", Side = "Left" })
+
+	AimbotMain:AddToggle({
+	    Name = "Silent Aim",
+	    Flag = "SilentAim",
+	    Default = Settings.SilentAim,
+	    Callback = Bind("SilentAim", function(Value)
+	        if Value and not Aimbot.Available then
+	            Window:Notify({ Title = "Silent Aim", Text = "Not available: this game doesn't have the Deagle modules.", Duration = 4 })
+	        elseif Value then
+	            Aimbot:Enable()
+	        else
+	            Aimbot:Disable()
+	        end
+	    end),
+	})
+
+	AimbotMain:AddDropdown({
+	    Name = "Target Mode",
+	    Flag = "TargetMode",
+	    Options = { "Nearest", "FOV" },
+	    Default = Settings.TargetMode,
+	    Callback = Bind("TargetMode"),
+	})
+
+	AimbotMain:AddDropdown({
+	    Name = "Target Part",
+	    Flag = "TargetPart",
+	    Options = { "Head", "HumanoidRootPart" },
+	    Default = Settings.TargetPart,
+	    Callback = Bind("TargetPart"),
+	})
+
+	AimbotMain:AddSlider({
+	    Name = "Distance",
+	    Flag = "Distance",
+	    Min = 50,
+	    Max = 400,
+	    Default = Settings.Distance,
+	    Increment = 10,
+	    Callback = Bind("Distance"),
+	})
+
+	AimbotMain:AddSlider({
+	    Name = "FOV",
+	    Flag = "FOV",
+	    Min = 10,
+	    Max = 300,
+	    Default = Settings.FOV,
+	    Increment = 5,
+	    Callback = Bind("FOV"),
+	})
+
+	local AimbotChecks = AimbotTab:AddSection({ Name = "Checks", Side = "Right" })
+
+	AimbotChecks:AddToggle({
+	    Name = "Check Wall",
+	    Flag = "CheckWall",
+	    Default = Settings.CheckWall,
+	    Callback = Bind("CheckWall"),
+	})
+
+	AimbotChecks:AddToggle({
+	    Name = "Check Team",
+	    Flag = "CheckTeam",
+	    Default = Settings.CheckTeam,
+	    Callback = Bind("CheckTeam"),
+	})
+
+	AimbotChecks:AddToggle({
+	    Name = "Target Bots",
+	    Flag = "TargetBots",
+	    Default = Settings.TargetBots,
+	    Callback = Bind("TargetBots"),
+	})
+
+	Window:AddCategory("Visuals")
+
+	-- ---------------------------------------------- ESP tab
+	local ESPTab = Window:AddTab({
+	    Name = "ESP",
+	    Icon = "eye",
+	    Description = "See enemies",
+	})
+
+	local ESPMain = ESPTab:AddSection({ Name = "ESP", Side = "Left" })
+
+	ESPMain:AddToggle({ Name = "ESP", Flag = "ESP", Default = Settings.ESP, Callback = Bind("ESP") })
+	ESPMain:AddToggle({ Name = "Box", Flag = "ESPBox", Default = Settings.ESPBox, Callback = Bind("ESPBox") })
+	ESPMain:AddToggle({ Name = "Name", Flag = "ESPName", Default = Settings.ESPName, Callback = Bind("ESPName") })
+	ESPMain:AddToggle({ Name = "Tracer", Flag = "ESPTracer", Default = Settings.ESPTracer, Callback = Bind("ESPTracer") })
+	ESPMain:AddToggle({ Name = "Box Outline", Flag = "ESPBoxOutline", Default = Settings.ESPBoxOutline, Callback = Bind("ESPBoxOutline") })
+	ESPMain:AddToggle({ Name = "Show Distance", Flag = "ESPShowDistance", Default = Settings.ESPShowDistance, Callback = Bind("ESPShowDistance") })
+	ESPMain:AddToggle({ Name = "FOV Circle", Flag = "ESPFOVCircle", Default = Settings.ESPFOVCircle, Callback = Bind("ESPFOVCircle") })
+	ESPMain:AddToggle({ Name = "Check Team", Flag = "ESPCheckTeam", Default = Settings.ESPCheckTeam, Callback = Bind("ESPCheckTeam") })
+	ESPMain:AddToggle({ Name = "Target Bots", Flag = "ESPTargetBots", Default = Settings.ESPTargetBots, Callback = Bind("ESPTargetBots") })
+
+	local ESPStyle = ESPTab:AddSection({ Name = "Style", Side = "Right" })
+
+	ESPStyle:AddDropdown({
+	    Name = "Color",
+	    Flag = "ESPColor",
+	    Options = ColorNames,
+	    Default = Settings.ESPColor,
+	    Callback = Bind("ESPColor"),
+	})
+
+	ESPStyle:AddSlider({
+	    Name = "Distance",
+	    Flag = "ESPDistance",
+	    Min = 50,
+	    Max = 400,
+	    Default = Settings.ESPDistance,
+	    Increment = 10,
+	    Callback = Bind("ESPDistance"),
+	})
+
+	ESPStyle:AddSlider({
+	    Name = "FOV",
+	    Flag = "ESPFOV",
+	    Min = 10,
+	    Max = 300,
+	    Default = Settings.ESPFOV,
+	    Increment = 5,
+	    Callback = Bind("ESPFOV"),
+	})
+
+	ESPStyle:AddSlider({
+	    Name = "Opacity",
+	    Flag = "ESPOpacity",
+	    Min = 0,
+	    Max = 1,
+	    Default = Settings.ESPOpacity,
+	    Increment = 0.05,
+	    Callback = Bind("ESPOpacity"),
+	})
+
+	ESPStyle:AddSlider({
+	    Name = "Name Size",
+	    Flag = "ESPNameSize",
+	    Min = 8,
+	    Max = 30,
+	    Default = Settings.ESPNameSize,
+	    Increment = 1,
+	    Callback = Bind("ESPNameSize"),
+	})
+
+	Window:SelectTab(AimbotTab)
+
+	Window:Notify({ Title = "Aimbot + ESP", Text = "Loaded. Press RightShift to toggle the menu." })
+end
+
+
+local function SafeMain()
+    local ok, err = xpcall(Main, debug.traceback)
+    if not ok then
+        warn("[Script] menu failed to build: " .. tostring(err))
+    end
+end
+
+-- ========================================================== key system (built into NeverRage)
+NeverRage:CreateKeyMenu({
+	Title = "Aimbot",
+	TitleAccent = " + ESP",
+	Key = "Ffglol",
+	Discord = "discord.gg/YBESeXA8Sp",
+	Message = "Join our Discord to get a key.",
+	SaveKey = false,
+	OnSuccess = SafeMain,
+})
