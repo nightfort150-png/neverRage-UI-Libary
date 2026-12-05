@@ -1,0 +1,501 @@
+-- Rush NeverRage | Aimbot + ESP + Chams  (NeverRage UI)
+
+-- ========================================================== UI library
+local NeverRage
+for _, url in ipairs({
+    "https://raw.githubusercontent.com/nightfort150-png/neverRage-UI-Libary/main/Source",
+    "https://github.com/nightfort150-png/neverRage-UI-Libary/raw/refs/heads/main/Source",
+}) do
+    local ok, src = pcall(game.HttpGet, game, url)
+    if ok and type(src) == "string" then
+        -- The hosted file ends with its own demo launcher (key menu + selector) and never returns the library table.
+        -- Load only the library part and return it. The file on GitHub is not changed.
+        local cut = src:find("local function LoadMainMenu%(%)")
+        if cut then
+            src = src:sub(1, cut - 1) .. "\nreturn NeverRage\n"
+        end
+        local fn, err = loadstring(src)
+        if not fn and not src:match("^%s*%-%-") then
+            fn = loadstring("--[[\n" .. src)
+        end
+        if fn then
+            local ok2, lib = pcall(fn)
+            if ok2 and type(lib) == "table" then
+                NeverRage = lib
+                break
+            end
+            warn("[Loader] library ran but returned: " .. tostring(ok2 and typeof(lib) or lib))
+        else
+            warn("[Loader] compile failed for " .. url .. ": " .. tostring(err) .. " | starts with: " .. src:sub(1, 60))
+        end
+    else
+        warn("[Loader] HttpGet failed for " .. url .. ": " .. tostring(src))
+    end
+end
+if not NeverRage then return end
+
+-- safe Drawing wrapper: executors without the Drawing library get a harmless dummy instead of crashing the menu
+local function NewDrawing(kind)
+    local ok, obj = pcall(function() return Drawing.new(kind) end)
+    if ok and obj then return obj end
+    return setmetatable({ Remove = function() end }, { __newindex = function() end })
+end
+
+local function Main()
+	local Players = game:GetService("Players")
+	local RunService = game:GetService("RunService")
+	local UserInputService = game:GetService("UserInputService")
+	local Camera = workspace.CurrentCamera
+	local LocalPlayer = Players.LocalPlayer
+
+	if game.PlaceId ~= 328028363 then
+	    warn("ONLY TC2.")
+	end
+
+	local Config = {
+	    Aimbot = {
+	        Enabled = false,
+	        MobileMode = false,
+	        AimPart = "Head",
+	        FOV = 120,
+	        ShowFOV = true,
+	        RainbowFOV = false,
+	        FOVColor = Color3.fromRGB(255, 255, 255),
+	        Smoothness = 0,
+	        WallCheck = true,
+	        Key = Enum.UserInputType.MouseButton2, -- hold right mouse button to aim
+	        IsAiming = false
+	    },
+	    ESP = {
+	        Enabled = false,
+	        Boxes = false,
+	        Names = false,
+	        Health = false,
+	        Tracers = false,
+	        TeamCheck = true,
+	        TextSize = 14,
+	        MaxDistance = 1500,
+	        BoxColor = Color3.fromRGB(255, 255, 255),
+	        TracerColor = Color3.fromRGB(255, 255, 255)
+	    },
+	    Chams = {
+	        Enabled = false,
+	        FillColor = Color3.fromRGB(255, 0, 0),
+	        OutlineColor = Color3.fromRGB(255, 255, 255),
+	        Transparency = 0.5,
+	        AlwaysOnTop = true
+	    }
+	}
+
+	local conns = {}
+	local function connect(sig, fn)
+	    local c = sig:Connect(fn)
+	    conns[#conns + 1] = c
+	    return c
+	end
+
+	-- ========================================================== FOV circle (a UI stroke, no Drawing needed)
+	local FOV_ScreenGui = Instance.new("ScreenGui")
+	FOV_ScreenGui.Name = "TC2_FOV_Render"
+	FOV_ScreenGui.IgnoreGuiInset = true
+	FOV_ScreenGui.ResetOnSpawn = false
+	FOV_ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	local mounted = pcall(function() FOV_ScreenGui.Parent = (gethui and gethui()) or game:GetService("CoreGui") end)
+	if not mounted or not FOV_ScreenGui.Parent then
+	    FOV_ScreenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+	end
+
+	local FOV_Frame = Instance.new("Frame")
+	FOV_Frame.Parent = FOV_ScreenGui
+	FOV_Frame.BackgroundColor3 = Color3.new(1, 1, 1)
+	FOV_Frame.BackgroundTransparency = 1
+	FOV_Frame.AnchorPoint = Vector2.new(0.5, 0.5)
+	FOV_Frame.Position = UDim2.new(0.5, 0, 0.5, 0)
+	FOV_Frame.Size = UDim2.new(0, 0, 0, 0)
+	FOV_Frame.Visible = false
+
+	local FOV_Stroke = Instance.new("UIStroke")
+	FOV_Stroke.Parent = FOV_Frame
+	FOV_Stroke.Color = Color3.fromRGB(255, 255, 255)
+	FOV_Stroke.Thickness = 2
+	FOV_Stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+
+	local FOV_Corner = Instance.new("UICorner")
+	FOV_Corner.Parent = FOV_Frame
+	FOV_Corner.CornerRadius = UDim.new(1, 0)
+
+	local ESP_Storage = {}
+	local Chams_Storage = {}
+
+	-- ========================================================== logic
+	local function IsTeammate(player)
+	    if not Config.ESP.TeamCheck then return false end
+	    if player.Team == nil then return false end
+	    return player.Team == LocalPlayer.Team
+	end
+
+	local function IsVisible(part)
+	    if not Config.Aimbot.WallCheck then return true end
+	    local origin = Camera.CFrame.Position
+	    local direction = part.Position - origin
+	    local ignore = { Camera }
+	    if LocalPlayer.Character then table.insert(ignore, LocalPlayer.Character) end
+	    local rayParams = RaycastParams.new()
+	    rayParams.FilterDescendantsInstances = ignore
+	    rayParams.FilterType = Enum.RaycastFilterType.Exclude
+	    local hit = workspace:Raycast(origin, direction, rayParams)
+	    return hit == nil or hit.Instance:IsDescendantOf(part.Parent)
+	end
+
+	local function GetTargetPart(char)
+	    if Config.Aimbot.AimPart == "Head" then return char:FindFirstChild("Head") end
+	    return char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso") or char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("Head")
+	end
+
+	local function GetClosestToCrosshair()
+	    local closestPlayer = nil
+	    local shortestDist = Config.Aimbot.FOV
+	    local centerScreen = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)
+
+	    for _, player in pairs(Players:GetPlayers()) do
+	        if player ~= LocalPlayer and not IsTeammate(player) then
+	            local char = player.Character
+	            if char and char:FindFirstChild("Humanoid") and char.Humanoid.Health > 0 then
+	                local part = GetTargetPart(char)
+	                if part then
+	                    local screenPos, onScreen = Camera:WorldToViewportPoint(part.Position)
+	                    if onScreen then
+	                        local dist = (Vector2.new(screenPos.X, screenPos.Y) - centerScreen).Magnitude
+	                        if dist < shortestDist then
+	                            if IsVisible(part) then
+	                                shortestDist = dist
+	                                closestPlayer = part
+	                            end
+	                        end
+	                    end
+	                end
+	            end
+	        end
+	    end
+	    return closestPlayer
+	end
+
+	local function CreateDrawing(kind, props)
+	    local obj = NewDrawing(kind)
+	    for k, v in pairs(props) do obj[k] = v end
+	    return obj
+	end
+
+	local function AddESP(player)
+	    if ESP_Storage[player] then return end
+	    ESP_Storage[player] = {
+	        Box = CreateDrawing("Square", {Thickness = 1.5, Filled = false, ZIndex = 2, Visible = false}),
+	        BoxOutline = CreateDrawing("Square", {Thickness = 2.5, Color = Color3.new(0,0,0), Filled = false, ZIndex = 1, Visible = false}),
+	        Name = CreateDrawing("Text", {Center = true, Size = Config.ESP.TextSize, Outline = true, Color = Color3.new(1,1,1), ZIndex = 3, Visible = false}),
+	        HealthBar = CreateDrawing("Square", {Filled = true, ZIndex = 2, Visible = false}),
+	        Tracer = CreateDrawing("Line", {Thickness = 1, ZIndex = 1, Visible = false})
+	    }
+	end
+
+	local function RemoveESP(player)
+	    if ESP_Storage[player] then
+	        for _, obj in pairs(ESP_Storage[player]) do pcall(function() obj:Remove() end) end
+	        ESP_Storage[player] = nil
+	    end
+	end
+
+	local function UpdateChams(player)
+	    if not player.Character then return end
+	    if Chams_Storage[player] and (not Config.Chams.Enabled or IsTeammate(player)) then
+	        Chams_Storage[player]:Destroy()
+	        Chams_Storage[player] = nil
+	        return
+	    end
+	    if not Config.Chams.Enabled then return end
+	    if IsTeammate(player) then return end
+
+	    local char = player.Character
+	    if not char:FindFirstChild("HumanoidRootPart") then return end
+
+	    if not Chams_Storage[player] or Chams_Storage[player].Parent ~= char then
+	        local highlight = Instance.new("Highlight")
+	        highlight.Name = "TC2Cham"
+	        highlight.Adornee = char
+	        highlight.Parent = char
+	        Chams_Storage[player] = highlight
+	    end
+
+	    local hl = Chams_Storage[player]
+	    hl.FillColor = Config.Chams.FillColor
+	    hl.OutlineColor = Config.Chams.OutlineColor
+	    hl.FillTransparency = Config.Chams.Transparency
+	    hl.OutlineTransparency = 0
+	    hl.DepthMode = Config.Chams.AlwaysOnTop and Enum.HighlightDepthMode.AlwaysOnTop or Enum.HighlightDepthMode.Occluded
+	end
+
+	connect(UserInputService.InputBegan, function(input)
+	    if input.UserInputType == Config.Aimbot.Key then Config.Aimbot.IsAiming = true end
+	end)
+	connect(UserInputService.InputEnded, function(input)
+	    if input.UserInputType == Config.Aimbot.Key then Config.Aimbot.IsAiming = false end
+	end)
+
+	connect(RunService.RenderStepped, function()
+	    Camera = workspace.CurrentCamera
+
+	    if Config.Aimbot.Enabled and Config.Aimbot.ShowFOV then
+	        FOV_Frame.Visible = true
+	        FOV_Frame.Size = UDim2.new(0, Config.Aimbot.FOV * 2, 0, Config.Aimbot.FOV * 2)
+	        if Config.Aimbot.RainbowFOV then
+	            local hue = tick() % 5 / 5
+	            FOV_Stroke.Color = Color3.fromHSV(hue, 1, 1)
+	        else
+	            FOV_Stroke.Color = Config.Aimbot.FOVColor
+	        end
+	    else
+	        FOV_Frame.Visible = false
+	    end
+
+	    if Config.Aimbot.Enabled then
+	        if Config.Aimbot.IsAiming or Config.Aimbot.MobileMode then
+	            local target = GetClosestToCrosshair()
+	            if target then
+	                local currentCF = Camera.CFrame
+	                local targetCF = CFrame.new(currentCF.Position, target.Position)
+
+	                if Config.Aimbot.Smoothness <= 0 then
+	                    Camera.CFrame = targetCF
+	                else
+	                    Camera.CFrame = currentCF:Lerp(targetCF, 1 - Config.Aimbot.Smoothness)
+	                end
+	            end
+	        end
+	    end
+
+	    for _, player in pairs(Players:GetPlayers()) do
+	        if player ~= LocalPlayer then
+	            UpdateChams(player)
+	            if not ESP_Storage[player] then AddESP(player) end
+
+	            local objects = ESP_Storage[player]
+	            local char = player.Character
+	            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+
+	            local show = false
+	            if Config.ESP.Enabled and char and hrp and not IsTeammate(player) then
+	                local hum = char:FindFirstChild("Humanoid")
+	                if hum and hum.Health > 0 then
+	                    local vector, onScreen = Camera:WorldToViewportPoint(hrp.Position)
+	                    local dist = (Camera.CFrame.Position - hrp.Position).Magnitude
+
+	                    if onScreen and dist <= Config.ESP.MaxDistance then
+	                        show = true
+	                        local size = (Camera:WorldToViewportPoint(hrp.Position - Vector3.new(0, 3, 0)).Y - Camera:WorldToViewportPoint(hrp.Position + Vector3.new(0, 2.6, 0)).Y) / 2
+	                        local width = size / 1.5
+	                        local currentPos = Vector2.new(vector.X - width / 2, vector.Y - size / 2)
+
+	                        if Config.ESP.Boxes then
+	                            objects.Box.Visible = true; objects.BoxOutline.Visible = true
+	                            objects.Box.Size = Vector2.new(width, size * 2.2)
+	                            objects.Box.Position = currentPos
+	                            objects.BoxOutline.Size = objects.Box.Size
+	                            objects.BoxOutline.Position = objects.Box.Position
+	                            objects.Box.Color = Config.ESP.BoxColor
+	                        else objects.Box.Visible = false; objects.BoxOutline.Visible = false end
+
+	                        if Config.ESP.Names then
+	                            objects.Name.Visible = true
+	                            objects.Name.Text = player.Name
+	                            objects.Name.Position = Vector2.new(vector.X, currentPos.Y - 14)
+	                        else objects.Name.Visible = false end
+
+	                        if Config.ESP.Health then
+	                            local h = hum.Health / hum.MaxHealth
+	                            objects.HealthBar.Visible = true
+	                            objects.HealthBar.Size = Vector2.new(2, (size * 2.2) * h)
+	                            objects.HealthBar.Position = Vector2.new(currentPos.X - 5, currentPos.Y + (size * 2.2) - objects.HealthBar.Size.Y)
+	                            objects.HealthBar.Color = Color3.fromHSV(h*0.3, 1, 1)
+	                        else objects.HealthBar.Visible = false end
+
+	                        if Config.ESP.Tracers then
+	                            objects.Tracer.Visible = true
+	                            objects.Tracer.From = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y)
+	                            objects.Tracer.To = Vector2.new(vector.X, vector.Y + size)
+	                            objects.Tracer.Color = Config.ESP.TracerColor
+	                        else objects.Tracer.Visible = false end
+	                    end
+	                end
+	            end
+	            if not show then for _, o in pairs(objects) do o.Visible = false end end
+	        end
+	    end
+	end)
+
+	connect(Players.PlayerRemoving, function(plr)
+	    RemoveESP(plr)
+	    if Chams_Storage[plr] then Chams_Storage[plr]:Destroy() Chams_Storage[plr] = nil end
+	end)
+
+	-- ========================================================== cleanup (runs when the menu is closed / unloaded)
+	local function Unload()
+	    for _, c in ipairs(conns) do c:Disconnect() end
+	    table.clear(conns)
+
+	    for plr in pairs(ESP_Storage) do RemoveESP(plr) end
+	    for plr, hl in pairs(Chams_Storage) do
+	        pcall(function() hl:Destroy() end)
+	        Chams_Storage[plr] = nil
+	    end
+	    pcall(function() FOV_ScreenGui:Destroy() end)
+
+	    Config.Aimbot.Enabled = false
+	    Config.ESP.Enabled = false
+	    Config.Chams.Enabled = false
+	end
+
+	-- ========================================================== UI
+	local Window = NeverRage:CreateWindow({
+	    Title = "Rush",
+	    TitleAccent = " NeverRage",
+	    Tag = "v1.0",
+	    Footer = "Rush NeverRage",
+	    ToggleKey = Enum.KeyCode.RightShift,
+	    OnClose = Unload,
+	})
+
+	Window:AddCategory("Combat & Visuals")
+
+	local CombatTab = Window:AddTab({ Name = "Combat", Icon = "sword", Description = "Aimbot logic and settings" })
+	local VisualsTab = Window:AddTab({ Name = "Visuals", Icon = "eye", Description = "ESP and chams" })
+
+	-- ---------------------------------------------- Aimbot
+	local AimMain = CombatTab:AddSection({ Name = "Main Logic", Side = "Left" })
+
+	AimMain:AddToggle({
+	    Name = "Enable Aimbot",
+	    Flag = "AimEnabled",
+	    Default = false,
+	    Callback = function(v) Config.Aimbot.Enabled = v end,
+	})
+
+	AimMain:AddToggle({
+	    Name = "Mobile / Auto Aim",
+	    Flag = "AimMobile",
+	    Default = false,
+	    Callback = function(v) Config.Aimbot.MobileMode = v end,
+	})
+	AimMain:AddLabel("Auto Aim aims without holding a button. Otherwise hold right mouse.")
+
+	AimMain:AddToggle({
+	    Name = "Wall Check",
+	    Flag = "AimWallCheck",
+	    Default = true,
+	    Callback = function(v) Config.Aimbot.WallCheck = v end,
+	})
+
+	AimMain:AddDropdown({
+	    Name = "Target Part",
+	    Flag = "AimPart",
+	    Options = { "Head", "Torso" },
+	    Default = "Head",
+	    Callback = function(v) Config.Aimbot.AimPart = v end,
+	})
+
+	local AimSettings = CombatTab:AddSection({ Name = "Aim Settings", Side = "Right" })
+
+	AimSettings:AddToggle({
+	    Name = "Show FOV Circle",
+	    Flag = "AimShowFOV",
+	    Default = true,
+	    Callback = function(v) Config.Aimbot.ShowFOV = v end,
+	})
+
+	AimSettings:AddToggle({
+	    Name = "Rainbow FOV",
+	    Flag = "AimRainbowFOV",
+	    Default = false,
+	    Callback = function(v) Config.Aimbot.RainbowFOV = v end,
+	})
+
+	AimSettings:AddSlider({
+	    Name = "FOV Radius",
+	    Flag = "AimFOV",
+	    Min = 10,
+	    Max = 800,
+	    Default = 120,
+	    Increment = 1,
+	    Callback = function(v) Config.Aimbot.FOV = v end,
+	})
+
+	AimSettings:AddSlider({
+	    Name = "Smoothness (0 = instant)",
+	    Flag = "AimSmoothness",
+	    Min = 0,
+	    Max = 1,
+	    Default = 0,
+	    Increment = 0.1,
+	    Callback = function(v) Config.Aimbot.Smoothness = v end,
+	})
+
+	-- ---------------------------------------------- ESP & chams
+	local ESPMain = VisualsTab:AddSection({ Name = "ESP Features", Side = "Left" })
+
+	ESPMain:AddToggle({ Name = "Master ESP Toggle", Flag = "ESPEnabled", Default = false, Callback = function(v) Config.ESP.Enabled = v end })
+	ESPMain:AddToggle({ Name = "Show Boxes", Flag = "ESPBoxes", Default = false, Callback = function(v) Config.ESP.Boxes = v end })
+	ESPMain:AddToggle({ Name = "Show Names", Flag = "ESPNames", Default = false, Callback = function(v) Config.ESP.Names = v end })
+	ESPMain:AddToggle({ Name = "Show Health", Flag = "ESPHealth", Default = false, Callback = function(v) Config.ESP.Health = v end })
+	ESPMain:AddToggle({ Name = "Show Tracers", Flag = "ESPTracers", Default = false, Callback = function(v) Config.ESP.Tracers = v end })
+	ESPMain:AddToggle({ Name = "Team Check", Flag = "ESPTeamCheck", Default = true, Callback = function(v) Config.ESP.TeamCheck = v end })
+
+	ESPMain:AddSlider({
+	    Name = "Max Distance",
+	    Flag = "ESPMaxDistance",
+	    Min = 100,
+	    Max = 5000,
+	    Default = 1500,
+	    Increment = 10,
+	    Suffix = " studs",
+	    Callback = function(v) Config.ESP.MaxDistance = v end,
+	})
+
+	local Chams = VisualsTab:AddSection({ Name = "Chams & Colors", Side = "Right" })
+
+	Chams:AddToggle({ Name = "Enable Chams", Flag = "ChamsEnabled", Default = false, Callback = function(v) Config.Chams.Enabled = v end })
+	Chams:AddToggle({ Name = "Chams Always On Top", Flag = "ChamsOnTop", Default = true, Callback = function(v) Config.Chams.AlwaysOnTop = v end })
+
+	Chams:AddColorPicker({
+	    Name = "Chams Color",
+	    Flag = "ChamsColor",
+	    Default = Color3.fromRGB(255, 0, 0),
+	    Callback = function(v) Config.Chams.FillColor = v end,
+	})
+
+	Chams:AddColorPicker({
+	    Name = "ESP Box Color",
+	    Flag = "ESPBoxColor",
+	    Default = Color3.fromRGB(255, 255, 255),
+	    Callback = function(v) Config.ESP.BoxColor = v end,
+	})
+
+	Window:SelectTab(CombatTab)
+	Window:Notify({ Title = "Rush NeverRage", Text = "Loaded. Press RightShift to toggle the menu.", Duration = 4 })
+end
+
+
+local function SafeMain()
+    local ok, err = xpcall(Main, debug.traceback)
+    if not ok then
+        warn("[Script] menu failed to build: " .. tostring(err))
+    end
+end
+
+-- ========================================================== key system (built into NeverRage)
+NeverRage:CreateKeyMenu({
+	Title = "Rush",
+	TitleAccent = " NeverRage",
+	Key = "Ffglol",
+	Discord = "discord.gg/YBESeXA8Sp",
+	Message = "Join our Discord to get a key.",
+	SaveKey = false,
+	OnSuccess = SafeMain,
+})
