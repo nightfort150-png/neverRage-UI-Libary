@@ -355,13 +355,5 @@ local function SafeMain()
     end
 end
 
--- ========================================================== key system (built into NeverRage)
-NeverRage:CreateKeyMenu({
-	Title = "Knife",
-	TitleAccent = " Duels",
-	Key = "Ffglol",
-	Discord = "discord.gg/YBESeXA8Sp",
-	Message = "Join our Discord to get a key.",
-	SaveKey = false,
-	OnSuccess = SafeMain,
-})
+-- ========================================================== start
+SafeMain()
